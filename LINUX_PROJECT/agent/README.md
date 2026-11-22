@@ -1,14 +1,16 @@
 # Agentic AI, Guardrails & Giao diện Tương tác (Thành viên 3)
 
-Phân hệ **AI Agent** tích hợp mô hình ngôn ngữ lớn (**Google Gemini 2.5 Flash** kèm bộ lập kế hoạch nội bộ), cơ chế kiểm duyệt an toàn **Guardrails 2 lớp**, giao diện dòng lệnh **Terminal CLI** và **Streamlit Web Dashboard**.
+Phân hệ **AI Agent** tích hợp mô hình ngôn ngữ lớn (**Google Gemini 3.5 Flash** kèm **Offline Fallback Engine**), cơ chế kiểm duyệt an toàn **Guardrails 2 lớp** + **Audit Log**, giao diện dòng lệnh **Terminal CLI** và **Streamlit Web Dashboard (SOC UI)**.
 
 ---
 
 ## 📂 Cấu trúc Thư mục `agent/`
 
-- `agent_cli.py`: Giao diện dòng lệnh (CLI) cho phép nhập trực tiếp câu lệnh tự nhiên trên Linux Terminal hoặc truyền câu lệnh trực tiếp qua tham số dòng lệnh.
-- `dashboard.py`: Giao diện Web Dashboard bằng **Streamlit** hiển thị thông số hệ thống thời gian thực, bảng nút bấm gọi nhanh 11 MCP Tools, trình chạy lệnh Sandbox và khung Chat AI Agent.
-- `guardrails.py`: Định nghĩa `SYSTEM_PROMPT` và 2 lớp kiểm duyệt an toàn (`check_user_input_guardrail`, `check_tool_call_guardrail`) chặn các lệnh nguy hiểm (`rm -rf /`, Fork Bomb, `mkfs`, đọc `/etc/shadow`, Reverse Shell, Prompt Injection).
+- `dashboard.py`: Giao diện Web Dashboard tối giản hiện đại bằng **Streamlit** gồm 4 thẻ KPI (CPU, RAM, Disk, Ports), Sidebar gọi nhanh MCP Tool / Sandbox và 2 Tab tập trung:
+  1. **💬 AI Security Agent**: Chat ngôn ngữ tự nhiên thoáng gọn, thanh chip Pipeline 1 dòng (`Guardrail PASS · MCP Tools · Engine · Thời gian`) và tải báo cáo Markdown (`.md`).
+  2. **📊 Hệ thống & Audit Log**: Biểu đồ CPU/RAM, bảng Cổng mạng (`LISTEN`), Top Tiến trình và Nhật ký Guardrails (`ALLOWED` / `BLOCKED`).
+- `agent_cli.py`: Giao diện dòng lệnh (CLI) nhận câu lệnh tự nhiên trực tiếp trên Linux Terminal, hỗ trợ các lệnh nhanh: `status`, `tools`, `history`, `export`, `clear`, `exit`.
+- `guardrails.py`: Định nghĩa `SYSTEM_PROMPT`, **Layer 1 Input Guardrail**, **Layer 2 Tool Call Guardrail** (chặn `rm -rf /`, Fork Bomb, `mkfs`, `/etc/shadow`, Reverse Shell, `curl|bash`, `shutdown/reboot`, Prompt Injection VI/EN) và bộ ghi nhật ký `audit_history.jsonl`.
 - `mock_agent.py`: Script kiểm tra kết nối cơ bản từ Agent tới MCP Server.
 
 ---
@@ -20,7 +22,7 @@ Phân hệ **AI Agent** tích hợp mô hình ngôn ngữ lớn (**Google Gemini
 cd LINUX_PROJECT
 streamlit run agent/dashboard.py
 ```
-Truy cập `http://localhost:8501` trên trình duyệt để xem thông số CPU/RAM/Disk/Ports, bấm chạy từng MCP Tool hoặc chat trực tiếp với AI Agent.
+Truy cập `http://localhost:8501` trên trình duyệt.
 
 ### 2. Chạy lệnh tự nhiên trực tiếp từ dòng lệnh Terminal (`agent_cli.py`)
 ```bash
@@ -28,6 +30,9 @@ cd LINUX_PROJECT
 
 # Kiểm tra tài nguyên, quét file bất thường và đề xuất firewall
 python3 agent/agent_cli.py "Kiểm tra tài nguyên máy chủ, phát hiện file bất thường và tự động đề xuất cấu hình firewall"
+
+# Xem nhanh bảng sức khỏe & điểm an ninh hệ thống
+python3 agent/agent_cli.py --status
 
 # Xem danh sách toàn bộ 11 MCP Tools
 python3 agent/agent_cli.py --list-tools
@@ -38,4 +43,4 @@ python3 agent/agent_cli.py --list-tools
 cd LINUX_PROJECT
 python3 agent/agent_cli.py
 ```
-Nhập trực tiếp câu lệnh tự nhiên tại dấu nhắc `LinuxAdmin@Agent:~$ `. Gõ `tools` để xem danh sách công cụ, `exit` để thoát.
+Các lệnh nội bộ hữu ích trong phiên tương tác: `status`, `tools`, `history`, `export`, `clear`, `exit`.

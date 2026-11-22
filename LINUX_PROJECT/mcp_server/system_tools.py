@@ -16,7 +16,7 @@ from sandbox.sandbox_runner import run_command_in_sandbox
 
 def collect_cpu_metrics() -> str:
     """Thu thập thông số CPU thực tế (%, số nhân, tần số, load average)."""
-    cpu_percent = psutil.cpu_percent(interval=0.5)
+    cpu_percent = psutil.cpu_percent(interval=0.1)
     logical_cores = psutil.cpu_count(logical=True)
     physical_cores = psutil.cpu_count(logical=False) or logical_cores
 
@@ -102,13 +102,22 @@ def collect_disk_metrics() -> str:
 
 
 def inspect_top_processes(limit: int = 10, sort_by: str = "cpu") -> str:
-    """Liệt kê các tiến trình tiêu thụ nhiều CPU/RAM nhất và rà soát tiến trình khả nghi."""
+    """Liệt kê các tiến trình tiêu thụ nhiều CPU/RAM nhất và rà soát tiến trình khả nghi (tối ưu tốc độ)."""
     procs = []
     suspicious_keywords = ["xmrig", "minerd", "cryptonight", "ncat", "netcat", "/tmp/."]
+    suspicious_found = []
 
-    for p in psutil.process_iter(["pid", "name", "username", "cpu_percent", "memory_percent", "exe", "cmdline"]):
+    # Chỉ đọc các thuộc tính nhẹ cho toàn bộ tiến trình để đạt tốc độ < 100ms
+    for p in psutil.process_iter(["pid", "name", "username", "cpu_percent", "memory_percent"]):
         try:
-            procs.append(p.info)
+            info = p.info
+            procs.append(info)
+            name_low = (info.get("name") or "").lower()
+            for kw in suspicious_keywords:
+                if kw in name_low:
+                    suspicious_found.append(
+                        f"PID {info.get('pid')} ({info.get('name')}) chạy bởi {info.get('username')}: khớp dấu hiệu `{kw}`"
+                    )
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
             continue
 
@@ -117,7 +126,6 @@ def inspect_top_processes(limit: int = 10, sort_by: str = "cpu") -> str:
 
     top_list = procs[: max(1, min(limit, 30))]
     lines = [f"=== TOP {len(top_list)} TIẾN TRÌNH THEO {sort_by.upper()} ==="]
-    suspicious_found = []
 
     for idx, p in enumerate(top_list, 1):
         pid = p.get("pid")
@@ -125,26 +133,25 @@ def inspect_top_processes(limit: int = 10, sort_by: str = "cpu") -> str:
         user = p.get("username") or "system"
         cpu_p = p.get("cpu_percent") or 0.0
         mem_p = p.get("memory_percent") or 0.0
-        cmdline_list = p.get("cmdline") or []
-        cmd_str = " ".join(cmdline_list)[:80] if cmdline_list else name
+        cmd_str = name
+        try:
+            cl = psutil.Process(pid).cmdline()
+            if cl:
+                cmd_str = " ".join(cl)[:80]
+                cmd_low = cmd_str.lower()
+                for kw in suspicious_keywords:
+                    if kw in cmd_low:
+                        suspicious_found.append(f"PID {pid} ({name}): cmdline khớp `{kw}`")
+        except Exception:
+            pass
 
         lines.append(
             f"{idx}. PID {pid:<6} | {name:<22} | CPU: {cpu_p:>5.1f}% | RAM: {mem_p:>5.1f}% | User: {user} | Cmd: `{cmd_str}`"
         )
 
-    for p in procs:
-        cmd_full = " ".join(p.get("cmdline") or []).lower()
-        exe_full = (p.get("exe") or "").lower()
-        name_full = (p.get("name") or "").lower()
-        for kw in suspicious_keywords:
-            if kw in cmd_full or kw in exe_full or kw in name_full:
-                suspicious_found.append(
-                    f"PID {p.get('pid')} ({p.get('name')}) chạy bởi {p.get('username')}: khớp dấu hiệu `{kw}`"
-                )
-
     if suspicious_found:
         lines.append("\n[!] PHÁT HIỆN TIẾN TRÌNH ĐÁNG NGỜ:")
-        for s in suspicious_found:
+        for s in set(suspicious_found):
             lines.append(f"  - {s}")
     else:
         lines.append("\n[+] Đánh giá an ninh tiến trình: Không phát hiện tiến trình bất thường.")
@@ -448,7 +455,7 @@ def generate_firewall_recommendations(
     lines = [
         "=== ĐỀ XUẤT CẤU HÌNH FIREWALL TỰ ĐỘNG (UFW & IPTABLES HARDENING) ===",
         f"- Cổng dịch vụ cho phép (Whitelist): {', '.join(allow_list)}",
-        f"- Cổng đang mở0.0.0.0/::: ngoài Whitelist phát hiện trên máy: {', '.join(unexpected_ports) if unexpected_ports else 'Không có'}",
+        f"- Cổng đang mở (0.0.0.0/:::) ngoài Whitelist phát hiện trên máy: {', '.join(unexpected_ports) if unexpected_ports else 'Không có'}",
         f"- IP đăng nhập thất bại trích xuất từ Log: {', '.join(ips) if ips else 'Không phát hiện IP bất thường trong log'}",
         "\n1. Cấu hình UFW (Uncomplicated Firewall):",
         "```bash",
@@ -492,3 +499,434 @@ def generate_firewall_recommendations(
     lines.append("```")
 
     return "\n".join(lines)
+
+
+def inspect_user_accounts() -> str:
+    """
+    Kiểm tra tài khoản người dùng & quyền quản trị trên hệ thống:
+    - Phát hiện tài khoản có UID=0 ngoài root (dấu hiệu backdoor)
+    - Liệt kê các user có quyền đăng nhập shell và thành viên nhóm sudo/wheel
+    - Liệt kê các phiên đăng nhập hiện tại (active sessions)
+    """
+    lines = ["=== KIỂM TOÁN TÀI KHOẢN NGƯỜI DÙNG & QUYỀN SUDO (USER AUDIT) ==="]
+
+    # 1. Phiên đăng nhập hiện tại (chạy được trên cả Linux & Windows)
+    active_users = psutil.users()
+    lines.append(f"\n1. Phiên đang đăng nhập hiện tại: {len(active_users)} phiên")
+    for u in active_users[:10]:
+        started = datetime.fromtimestamp(u.started).strftime("%Y-%m-%d %H:%M:%S")
+        host_str = u.host or "local"
+        lines.append(f"   - User `{u.name}` | Terminal: `{u.terminal or '-'}` | Host: `{host_str}` | Từ: {started}")
+
+    # 2. Kiểm tra /etc/passwd & /etc/group trên Linux
+    if os.path.exists("/etc/passwd") and os.access("/etc/passwd", os.R_OK):
+        uid0_accounts = []
+        shell_users = []
+        try:
+            with open("/etc/passwd", "r", encoding="utf-8", errors="ignore") as f:
+                for row in f:
+                    parts = row.strip().split(":")
+                    if len(parts) < 7:
+                        continue
+                    uname, _, uid_str, _, _, home_dir, shell = parts[:7]
+                    if uid_str == "0":
+                        uid0_accounts.append(uname)
+                    if not shell.endswith(("nologin", "false", "sync")):
+                        shell_users.append(f"`{uname}` (UID={uid_str}, Shell={shell}, Home={home_dir})")
+        except Exception as e:
+            lines.append(f"[!] Lỗi đọc /etc/passwd: {e}")
+
+        lines.append(f"\n2. Tài khoản có quyền đăng nhập Shell ({len(shell_users)} tài khoản):")
+        for su in shell_users[:15]:
+            lines.append(f"   - {su}")
+
+        non_root_uid0 = [u for u in uid0_accounts if u != "root"]
+        if non_root_uid0:
+            lines.append(f"\n[!] CẢNH BÁO NGHIÊM TRỌNG: Phát hiện tài khoản UID=0 ngoài root: {', '.join(non_root_uid0)}")
+        else:
+            lines.append("\n[+] Kiểm tra UID=0: An toàn (chỉ có duy nhất `root`).")
+
+        # Kiểm tra nhóm sudo / wheel / docker
+        if os.path.exists("/etc/group") and os.access("/etc/group", os.R_OK):
+            priv_groups = []
+            with open("/etc/group", "r", encoding="utf-8", errors="ignore") as gf:
+                for row in gf:
+                    parts = row.strip().split(":")
+                    if len(parts) >= 4 and parts[0] in ("sudo", "wheel", "admin", "docker"):
+                        members = parts[3] or "(trống)"
+                        priv_groups.append(f"   - Nhóm `{parts[0]}`: {members}")
+            if priv_groups:
+                lines.append("\n3. Thành viên các nhóm đặc quyền (sudo/wheel/docker):")
+                lines.extend(priv_groups)
+    else:
+        lines.append("\n[i] Không tìm thấy `/etc/passwd` (đang chạy ngoài môi trường Linux).")
+
+    return "\n".join(lines)
+
+
+def inspect_cron_jobs() -> str:
+    """
+    Kiểm tra các tác vụ chạy định kỳ (Cron Jobs) để phát hiện mã độc cài cắm chạy ngầm (Persistence).
+    """
+    lines = ["=== KIỂM TOÁN TÁC VỤ ĐỊNH KỲ (CRON JOBS & PERSISTENCE AUDIT) ==="]
+    suspicious_markers = ["curl ", "wget ", "base64", "/tmp/", "/dev/tcp/", "nc ", "python -c", "bash -i"]
+    found_jobs = []
+    suspicious_jobs = []
+
+    cron_files = ["/etc/crontab"]
+    for cron_dir in ("/etc/cron.d", "/etc/cron.daily", "/etc/cron.hourly"):
+        if os.path.isdir(cron_dir):
+            try:
+                for fname in sorted(os.listdir(cron_dir)):
+                    fpath = os.path.join(cron_dir, fname)
+                    if os.path.isfile(fpath):
+                        cron_files.append(fpath)
+            except PermissionError:
+                continue
+
+    for cfile in cron_files:
+        if os.path.exists(cfile) and os.access(cfile, os.R_OK):
+            try:
+                with open(cfile, "r", encoding="utf-8", errors="ignore") as f:
+                    for raw in f:
+                        s = raw.strip()
+                        if not s or s.startswith("#") or "=" in s.split()[0]:
+                            continue
+                        found_jobs.append(f"[{cfile}] {s}")
+                        if any(m in s.lower() for m in suspicious_markers):
+                            suspicious_jobs.append(f"[{cfile}] {s}")
+            except Exception:
+                continue
+
+    # Kiểm tra crontab cá nhân của user hiện tại trên Linux
+    if shutil.which("crontab"):
+        try:
+            res = subprocess.run(["crontab", "-l"], capture_output=True, text=True, timeout=5)
+            if res.returncode == 0 and res.stdout.strip():
+                for raw in res.stdout.splitlines():
+                    s = raw.strip()
+                    if s and not s.startswith("#"):
+                        found_jobs.append(f"[user crontab] {s}")
+                        if any(m in s.lower() for m in suspicious_markers):
+                            suspicious_jobs.append(f"[user crontab] {s}")
+        except Exception:
+            pass
+
+    if not found_jobs:
+        lines.append("- Không phát hiện tác vụ cron tùy chỉnh nào (hoặc hệ thống hiện tại không chạy Linux Cron).")
+    else:
+        lines.append(f"- Tổng số dòng cấu hình cron tìm thấy: {len(found_jobs)}")
+        lines.append("\n--- Danh sách tác vụ định kỳ tiêu biểu ---")
+        for job in found_jobs[:15]:
+            lines.append(f"  * {job}")
+
+    if suspicious_jobs:
+        lines.append("\n[!] CẢNH BÁO CRON JOB ĐÁNG NGỜ (Có dấu hiệu tải mã / chạy script từ /tmp):")
+        for sj in suspicious_jobs:
+            lines.append(f"  ! {sj}")
+    else:
+        lines.append("\n[+] Đánh giá Persistence: Không phát hiện cron job độc hại (curl/wget/reverse shell).")
+
+    return "\n".join(lines)
+
+
+def inspect_ssh_configuration() -> str:
+    """
+    Kiểm toán tệp cấu hình SSH Server (/etc/ssh/sshd_config) theo chuẩn bảo mật CIS Benchmark.
+    """
+    sshd_path = "/etc/ssh/sshd_config"
+    lines = ["=== KIỂM TOÁN CẤU HÌNH SSH SERVER (SSHD HARDENING AUDIT) ==="]
+
+    if not os.path.exists(sshd_path):
+        lines.append(f"- Không tìm thấy tệp `{sshd_path}` (OpenSSH Server chưa được cài đặt hoặc đang chạy ngoài Linux).")
+        lines.append("\n[Khuyến nghị chuẩn khi triển khai OpenSSH Server trên Linux]:")
+        lines.append("  1. `PermitRootLogin no` (Cấm đăng nhập trực tiếp bằng root)")
+        lines.append("  2. `PasswordAuthentication no` (Chỉ cho phép xác thực bằng SSH Key)")
+        lines.append("  3. `PermitEmptyPasswords no` (Cấm mật khẩu rỗng)")
+        lines.append("  4. `MaxAuthTries 3` (Giới hạn số lần thử mật khẩu sai)")
+        lines.append("  5. `X11Forwarding no` (Tắt chuyển tiếp đồ họa không cần thiết)")
+        return "\n".join(lines)
+
+    if not os.access(sshd_path, os.R_OK):
+        return f"=== KIỂM TOÁN SSH ===\n[!] Không có quyền đọc `{sshd_path}` (cần chạy với quyền `sudo`)."
+
+    settings: dict[str, str] = {}
+    try:
+        with open(sshd_path, "r", encoding="utf-8", errors="ignore") as f:
+            for raw in f:
+                s = raw.strip()
+                if not s or s.startswith("#"):
+                    continue
+                parts = s.split(None, 1)
+                if len(parts) == 2:
+                    settings[parts[0].lower()] = parts[1].strip()
+    except Exception as e:
+        return f"Lỗi đọc `{sshd_path}`: {e}"
+
+    checks = [
+        ("permitrootlogin", "no", "Cấm đăng nhập trực tiếp bằng root"),
+        ("passwordauthentication", "no", "Tắt đăng nhập mật khẩu, dùng SSH Key"),
+        ("permitemptypasswords", "no", "Cấm tài khoản mật khẩu rỗng"),
+        ("x11forwarding", "no", "Tắt X11 Forwarding nếu không cần GUI"),
+        ("port", "22", "Cổng SSH hiện tại (khuyến nghị bật ufw limit 22/tcp)"),
+    ]
+
+    warnings = []
+    lines.append(f"- Tệp cấu hình kiểm tra: `{sshd_path}`\n")
+    for key, expected, desc in checks:
+        current = settings.get(key, "(mặc định hệ thống)")
+        if key != "port" and current.lower() == "yes":
+            warnings.append(f"`{key} = yes` → Nên đổi thành `{expected}` ({desc})")
+            status = "[CẢNH BÁO]"
+        else:
+            status = "[OK / REVIEW]"
+        lines.append(f"  - `{key}`: `{current}` {status} — {desc}")
+
+    if warnings:
+        lines.append("\n[!] CÁC ĐIỂM CẦN HARDENING NGAY TRONG `/etc/ssh/sshd_config`:")
+        for w in warnings:
+            lines.append(f"  ! {w}")
+        lines.append("  → Sau khi chỉnh sửa, chạy: `sudo sshd -t && sudo systemctl reload ssh`")
+    else:
+        lines.append("\n[+] Cấu hình SSH cơ bản an toàn, không phát hiện cờ nguy hiểm bật công khai.")
+
+    return "\n".join(lines)
+
+
+def collect_system_info_and_updates() -> str:
+    """
+    Thu thập thông tin tổng quan Hệ điều hành, phiên bản Kernel, Uptime
+    và kiểm tra danh sách gói cập nhật bảo mật đang chờ (trên Debian/Ubuntu).
+    """
+    boot_dt = datetime.fromtimestamp(psutil.boot_time())
+    uptime_secs = max(0, int(datetime.now().timestamp() - psutil.boot_time()))
+    days, rem = divmod(uptime_secs, 86400)
+    hours, rem = divmod(rem, 3600)
+    mins = rem // 60
+
+    distro = f"{platform.system()} {platform.release()}"
+    if os.path.exists("/etc/os-release"):
+        try:
+            with open("/etc/os-release", "r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    if line.startswith("PRETTY_NAME="):
+                        distro = line.split("=", 1)[1].strip().strip('"')
+                        break
+        except Exception:
+            pass
+
+    lines = [
+        "=== THÔNG TIN HỆ ĐIỀU HÀNH, KERNEL & BẢN VÁ BẢO MẬT ===",
+        f"- Hostname: `{platform.node()}`",
+        f"- Hệ điều hành / Distro: `{distro}`",
+        f"- Phiên bản Kernel: `{platform.version()}`",
+        f"- Kiến trúc CPU: `{platform.machine()}`",
+        f"- Thời điểm khởi động (Boot time): `{boot_dt.strftime('%Y-%m-%d %H:%M:%S')}`",
+        f"- Thời gian hoạt động liên tục (Uptime): `{days} ngày {hours} giờ {mins} phút`",
+    ]
+
+    # Kiểm tra số gói cập nhật trên Ubuntu/Debian nếu có lệnh apt
+    if shutil.which("apt"):
+        try:
+            res = subprocess.run(
+                ["apt", "list", "--upgradable"],
+                capture_output=True,
+                text=True,
+                timeout=8,
+            )
+            if res.returncode == 0:
+                pkg_lines = [l for l in res.stdout.splitlines() if "/" in l]
+                sec_pkgs = [l for l in pkg_lines if "security" in l.lower()]
+                lines.append(f"- Tổng số gói phần mềm có bản cập nhật (`apt`): {len(pkg_lines)} gói (trong đó bản vá bảo mật: {len(sec_pkgs)})")
+                if sec_pkgs:
+                    lines.append("  [!] Khuyến nghị chạy `sudo apt update && sudo apt upgrade -y` để vá lỗ hổng bảo mật.")
+        except Exception:
+            pass
+
+    return "\n".join(lines)
+
+
+# ==============================================================================
+# CÁC HÀM DỮ LIỆU CÓ CẤU TRÚC (PHỤC VỤ HIỂN THỊ BẢNG & BIỂU ĐỒ TRÊN DASHBOARD/CLI)
+# ==============================================================================
+
+RISKY_PORTS_MAP = {
+    21: "FTP (Không mã hóa)",
+    23: "Telnet (Không mã hóa)",
+    445: "SMB Public",
+    3306: "MySQL Public",
+    4444: "ReverseShell / Metasploit",
+    5432: "PostgreSQL Public",
+    6379: "Redis Public",
+    27017: "MongoDB Public",
+}
+
+
+def get_structured_ports() -> list[dict]:
+    """Trả về danh sách các cổng đang LISTEN kèm phân loại mức độ rủi ro."""
+    rows = []
+    seen = set()
+    try:
+        for c in psutil.net_connections(kind="inet"):
+            if c.status != psutil.CONN_LISTEN or not c.laddr:
+                continue
+            port = c.laddr.port
+            ip = c.laddr.ip
+            if (port, ip) in seen:
+                continue
+            seen.add((port, ip))
+
+            proc_name = "unknown"
+            if c.pid:
+                try:
+                    proc_name = psutil.Process(c.pid).name()
+                except Exception:
+                    pass
+
+            is_local = ip.startswith("127.") or ip == "::1"
+            if port in RISKY_PORTS_MAP and not is_local:
+                risk = f"HIGH ({RISKY_PORTS_MAP[port]})"
+            elif port in (22, 80, 443):
+                risk = "STANDARD"
+            elif is_local:
+                risk = "LOCALHOST"
+            else:
+                risk = "REVIEW"
+
+            rows.append({
+                "Port": port,
+                "Address": f"{ip}:{port}",
+                "PID": c.pid or 0,
+                "Process": proc_name,
+                "Scope": "Local" if is_local else "Public/All",
+                "Risk": risk,
+            })
+    except Exception:
+        pass
+
+    rows.sort(key=lambda r: (0 if r["Risk"].startswith("HIGH") else 1, r["Port"]))
+    return rows
+
+
+def get_structured_processes(limit: int = 15, sort_by: str = "cpu") -> list[dict]:
+    """Trả về danh sách top tiến trình dạng bảng để hiển thị trên Dashboard."""
+    rows = []
+    for p in psutil.process_iter(["pid", "name", "username", "cpu_percent", "memory_percent", "status"]):
+        try:
+            info = p.info
+            rows.append({
+                "PID": info.get("pid"),
+                "Process": info.get("name") or "unknown",
+                "User": info.get("username") or "system",
+                "CPU (%)": round(float(info.get("cpu_percent") or 0.0), 1),
+                "RAM (%)": round(float(info.get("memory_percent") or 0.0), 2),
+                "Status": info.get("status") or "-",
+            })
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            continue
+
+    sort_col = "RAM (%)" if sort_by.lower() in ("ram", "mem", "memory") else "CPU (%)"
+    rows.sort(key=lambda r: r[sort_col], reverse=True)
+    return rows[: max(1, min(limit, 50))]
+
+
+def get_structured_disks() -> list[dict]:
+    """Trả về thông tin các phân vùng ổ cứng dạng bảng."""
+    rows = []
+    for part in psutil.disk_partitions(all=False):
+        if "cdrom" in part.opts or part.fstype == "":
+            continue
+        try:
+            u = psutil.disk_usage(part.mountpoint)
+            rows.append({
+                "Mount": part.mountpoint,
+                "Filesystem": part.fstype,
+                "Used (GB)": round(u.used / (1024 ** 3), 2),
+                "Free (GB)": round(u.free / (1024 ** 3), 2),
+                "Total (GB)": round(u.total / (1024 ** 3), 2),
+                "Usage (%)": round(u.percent, 1),
+            })
+        except PermissionError:
+            continue
+    return rows
+
+
+def get_structured_metrics() -> dict:
+    """
+    Tổng hợp toàn bộ thông số thời gian thực của máy chủ và tính Điểm Sức Khỏe / An Ninh (0-100).
+    Công thức tính điểm rõ ràng, minh bạch để dễ giải thích khi trình bày:
+    - Khởi đầu: 100 điểm
+    - CPU >= 85%: -15 điểm | CPU >= 70%: -7 điểm
+    - RAM >= 85%: -15 điểm | RAM >= 75%: -7 điểm
+    - Disk >= 85%: -15 điểm
+    - Mỗi cổng nhạy cảm mở Public (MySQL/SMB/FTP/Telnet...): -10 điểm (tối đa -30 điểm)
+    """
+    cpu = psutil.cpu_percent(interval=0.05)
+    ram = psutil.virtual_memory()
+    swap = psutil.swap_memory()
+    disk = psutil.disk_usage("/")
+    ports = get_structured_ports()
+    risky_ports = [p for p in ports if p["Risk"].startswith("HIGH")]
+
+    score = 100
+    notes = []
+
+    if cpu >= 85:
+        score -= 15
+        notes.append(f"CPU quá tải ({cpu}%)")
+    elif cpu >= 70:
+        score -= 7
+        notes.append(f"CPU khá cao ({cpu}%)")
+
+    if ram.percent >= 85:
+        score -= 15
+        notes.append(f"RAM sắp đầy ({ram.percent}%)")
+    elif ram.percent >= 75:
+        score -= 7
+        notes.append(f"RAM sử dụng cao ({ram.percent}%)")
+
+    if disk.percent >= 85:
+        score -= 15
+        notes.append(f"Ổ cứng sắp đầy ({disk.percent}%)")
+
+    unique_risky_ports = sorted({p["Port"] for p in risky_ports})
+    if unique_risky_ports:
+        penalty = min(30, len(unique_risky_ports) * 10)
+        score -= penalty
+        port_list = ", ".join(str(p) for p in unique_risky_ports[:6])
+        notes.append(f"Phát hiện {len(unique_risky_ports)} cổng nhạy cảm mở Public (Port: {port_list})")
+
+    score = max(0, score)
+    if score >= 85:
+        grade = "AN TOÀN"
+    elif score >= 65:
+        grade = "CẦN CHÚ Ý"
+    else:
+        grade = "CẢNH BÁO CAO"
+
+    boot_ts = psutil.boot_time()
+    uptime_secs = max(0, int(datetime.now().timestamp() - boot_ts))
+    uptime_h = uptime_secs // 3600
+    uptime_m = (uptime_secs % 3600) // 60
+
+    return {
+        "cpu_percent": round(cpu, 1),
+        "cpu_cores_logical": psutil.cpu_count(logical=True) or 1,
+        "cpu_cores_physical": psutil.cpu_count(logical=False) or 1,
+        "ram_percent": round(ram.percent, 1),
+        "ram_used_gb": round(ram.used / (1024 ** 3), 2),
+        "ram_total_gb": round(ram.total / (1024 ** 3), 2),
+        "swap_percent": round(swap.percent, 1),
+        "disk_percent": round(disk.percent, 1),
+        "disk_free_gb": round(disk.free / (1024 ** 3), 2),
+        "disk_total_gb": round(disk.total / (1024 ** 3), 2),
+        "listen_ports_count": len({p["Port"] for p in ports}),
+        "risky_ports_count": len(unique_risky_ports),
+        "security_score": score,
+        "security_grade": grade,
+        "security_notes": notes if notes else ["Tài nguyên ổn định, không phát hiện cổng nhạy cảm mở công khai."],
+        "os_info": f"{platform.system()} {platform.release()}",
+        "hostname": platform.node(),
+        "uptime": f"{uptime_h}h {uptime_m}m",
+    }
+

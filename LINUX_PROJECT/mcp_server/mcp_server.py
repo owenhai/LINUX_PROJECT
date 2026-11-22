@@ -19,6 +19,10 @@ from system_tools import (
     monitor_network,
     scan_anomalous_files,
     generate_firewall_recommendations,
+    inspect_user_accounts,
+    inspect_cron_jobs,
+    inspect_ssh_configuration,
+    collect_system_info_and_updates,
 )
 from sandbox.sandbox_runner import run_command_in_sandbox
 
@@ -44,6 +48,12 @@ def get_disk_usage() -> str:
 
 
 @mcp.tool()
+def get_system_uptime_and_info() -> str:
+    """Lấy thông tin tổng quan hệ điều hành (OS/Distro), phiên bản Kernel, Uptime và tình trạng gói cập nhật bảo mật."""
+    return collect_system_info_and_updates()
+
+
+@mcp.tool()
 def check_top_processes(limit: int = 10, sort_by: str = "cpu") -> str:
     """
     Kiểm tra danh sách tiến trình (processes) đang tiêu thụ nhiều CPU hoặc RAM nhất,
@@ -59,6 +69,33 @@ def check_service_status(service_name: str = "all") -> str:
     Truyền 'all' để kiểm tra toàn bộ các dịch vụ quan trọng.
     """
     return inspect_service_status(service_name=service_name)
+
+
+@mcp.tool()
+def check_user_accounts() -> str:
+    """
+    Kiểm toán tài khoản người dùng & quyền quản trị trên Linux: phiên đăng nhập hiện tại,
+    user có shell đăng nhập, phát hiện tài khoản UID=0 ngoài root và thành viên nhóm sudo/wheel/docker.
+    """
+    return inspect_user_accounts()
+
+
+@mcp.tool()
+def check_cron_jobs() -> str:
+    """
+    Kiểm tra các tác vụ chạy định kỳ (crontab, /etc/cron.d, /etc/cron.daily) để phát hiện
+    mã độc cài cắm chạy ngầm (Persistence / Backdoor).
+    """
+    return inspect_cron_jobs()
+
+
+@mcp.tool()
+def audit_ssh_configuration() -> str:
+    """
+    Kiểm toán cấu hình OpenSSH Server (/etc/ssh/sshd_config) theo chuẩn bảo mật:
+    PermitRootLogin, PasswordAuthentication, PermitEmptyPasswords, X11Forwarding và cổng SSH.
+    """
+    return inspect_ssh_configuration()
 
 
 @mcp.tool()
@@ -116,33 +153,39 @@ def execute_sandboxed_command(command: str) -> str:
 @mcp.tool()
 def run_full_security_audit() -> str:
     """
-    Thực hiện kiểm toán toàn diện hệ thống Linux:
-    Tài nguyên CPU/RAM/Disk, Tiến trình, File bất thường, Phân tích Log, Giám sát Mạng và Đề xuất Firewall.
+    Thực hiện kiểm toán toàn diện hệ thống Linux (15 MCP Tools):
+    OS/Kernel, Tài nguyên, Tiến trình, Dịch vụ, Tài khoản/Sudo, Cron Jobs, Cấu hình SSH,
+    File bất thường, Log an ninh, Giám sát Mạng và Đề xuất Firewall.
     """
     sections = [
         "======================================================================",
         "   BÁO CÁO TỔNG HỢP QUẢN TRỊ HỆ THỐNG & KIỂM TOÁN AN NINH LINUX",
         "======================================================================",
-        "\n[1] TÀI NGUYÊN MÁY CHỦ (CPU & RAM & DISK)",
+        "\n[1] THÔNG TIN HỆ ĐIỀU HÀNH, KERNEL & UPTIME",
+        collect_system_info_and_updates(),
+        "\n[2] TÀI NGUYÊN MÁY CHỦ (CPU & RAM & DISK)",
         collect_cpu_metrics(),
         collect_ram_metrics(),
         collect_disk_metrics(),
-        "\n[2] RÀ SOÁT TIẾN TRÌNH HỆ THỐNG",
+        "\n[3] RÀ SOÁT TIẾN TRÌNH & DỊCH VỤ",
         inspect_top_processes(limit=8, sort_by="cpu"),
-        "\n[3] KIỂM TRA DỊCH VỤ TRỌNG YẾU",
         inspect_service_status("all"),
-        "\n[4] PHÁT HIỆN FILE BẤT THƯỜNG",
+        "\n[4] KIỂM TOÁN TÀI KHOẢN, CRON JOBS & CẤU HÌNH SSH",
+        inspect_user_accounts(),
+        inspect_cron_jobs(),
+        inspect_ssh_configuration(),
+        "\n[5] PHÁT HIỆN FILE BẤT THƯỜNG",
         scan_anomalous_files("/tmp"),
-        "\n[5] PHÂN TÍCH LOG AN NINH (AUTH/SYSLOG)",
+        "\n[6] PHÂN TÍCH LOG AN NINH (AUTH/SYSLOG)",
         analyze_logs("auth", lines_count=50),
-        "\n[6] GIÁM SÁT MẠNG & CỔNG MỞ",
+        "\n[7] GIÁM SÁT MẠNG & CỔNG MỞ",
         monitor_network(),
-        "\n[7] ĐỀ XUẤT CẤU HÌNH FIREWALL TỰ ĐỘNG",
+        "\n[8] ĐỀ XUẤT CẤU HÌNH FIREWALL TỰ ĐỘNG",
         generate_firewall_recommendations(),
     ]
     return "\n".join(sections)
 
 
 if __name__ == "__main__":
-    print("MCP Server (FastMCP - Linux Admin & Security Auditing) đang chạy... (Nhấn Ctrl+C để thoát)")
+    print("MCP Server (FastMCP - 15 Linux Admin & Security Auditing Tools) đang chạy... (Nhấn Ctrl+C để thoát)")
     mcp.run()

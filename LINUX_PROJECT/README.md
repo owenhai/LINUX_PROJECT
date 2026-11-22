@@ -82,9 +82,11 @@ Khởi chạy giao diện Web từ Terminal:
 streamlit run agent/dashboard.py
 ```
 Sau khi chạy, mở trình duyệt tại địa chỉ `http://localhost:8501`:
-- **Thanh trạng thái thời gian thực (Realtime Metrics)**: Hiển thị ngay `% CPU`, `% RAM`, `% Disk (/)` và tổng số cổng mạng đang lắng nghe (`LISTEN`).
-- **Sidebar điều khiển nhanh**: Chọn và bấm chạy trực tiếp từng công cụ trong **11 MCP Tools**, hoặc gõ câu lệnh Linux bất kỳ để thực thi trong **Zero-Trust Sandbox**.
-- **Khung Chat AI Agent**: Nhập câu lệnh tự nhiên trực tiếp vào ô chat để Agent tự động kiểm duyệt Guardrails, gọi các MCP Tools tương ứng và xuất báo cáo.
+- **Thanh trạng thái & 4 thẻ KPI tối giản**: Hiển thị trực quan `% CPU`, `% RAM`, `% Disk (/)`, số cổng `LISTEN` (cảnh báo cổng High Risk), điểm `Security Score (/100)` và trạng thái `Online (gemini-3.5-flash)` / `Sandbox`.
+- **Sidebar gọn nhẹ**: Gọi nhanh bất kỳ công cụ nào trong 10 MCP Tools, ô chạy lệnh trực tiếp trong **Zero-Trust Sandbox** và mục cài đặt `GEMINI_API_KEY` gập gọn.
+- **2 Tab chính tập trung**:
+  1. `💬 AI Security Agent`: Không gian chat ngôn ngữ tự nhiên thoáng gọn, thanh trạng thái Pipeline 1 dòng (`✓ Guardrail PASS · MCP Tools · Engine · Thời gian`), xem dữ liệu thô và tải báo cáo `.md`.
+  2. `📊 Hệ thống & Audit Log`: Biểu đồ biến động CPU/RAM, bảng Cổng mạng (`LISTEN`), bảng Top Tiến trình và Nhật ký kiểm duyệt Guardrail & Audit Log.
 
 ---
 
@@ -94,9 +96,12 @@ Sau khi chạy, mở trình duyệt tại địa chỉ `http://localhost:8501`:
 ```bash
 python3 agent/agent_cli.py
 ```
-Tại dấu nhắc `LinuxAdmin@Agent:~$ `, bạn có thể nhập trực tiếp bất kỳ yêu cầu nào bằng tiếng Việt hoặc tiếng Anh:
-- Gõ `tools`: Xem bảng danh sách 11 công cụ trên MCP Server.
-- Gõ `exit` hoặc `quit`: Thoát chương trình.
+Tại dấu nhắc `LinuxAdmin@Agent:~$ `, bạn có thể nhập trực tiếp bất kỳ yêu cầu nào bằng tiếng Việt hoặc tiếng Anh, hoặc dùng các lệnh nội bộ:
+- `status`: Xem nhanh bảng thông số sức khỏe máy chủ & Security Score.
+- `tools`: Xem bảng danh sách 11 công cụ trên MCP Server.
+- `history`: Xem nhật ký kiểm duyệt Guardrails & Audit Log.
+- `export`: Lưu báo cáo kiểm toán gần nhất ra file `.md`.
+- `clear` / `exit`: Xóa màn hình hoặc thoát chương trình.
 
 #### B. Chế độ truyền lệnh trực tiếp từ Terminal (One-line Command)
 Truyền thẳng yêu cầu tự nhiên vào sau lệnh `python3 agent/agent_cli.py`:
@@ -141,21 +146,25 @@ python3 agent/agent_cli.py "Kiểm toán toàn bộ hệ thống"
 
 ---
 
-## 🧰 3. Danh sách 11 Công cụ trên MCP Server (`mcp_server/mcp_server.py`)
+## 🧰 3. Danh sách 15 Công cụ trên MCP Server (`mcp_server/mcp_server.py`)
 
 | STT | Tên MCP Tool | Mô tả chức năng |
 | :-: | :--- | :--- |
 | 1 | `get_cpu_usage` | Lấy `% CPU`, số nhân vật lý/luồng, tần số xung nhịp và `Load Average (1m, 5m, 15m)`. |
 | 2 | `get_ram_usage` | Lấy `% RAM`, dung lượng đã dùng/khả dụng/tổng (GB) và mức sử dụng `Swap`. |
 | 3 | `get_disk_usage` | Kiểm tra dung lượng tất cả phân vùng ổ cứng và cảnh báo các phân vùng đạt ngưỡng `>85%`. |
-| 4 | `check_top_processes` | Liệt kê các tiến trình tiêu thụ nhiều CPU/RAM nhất và rà soát tiến trình khả nghi. |
-| 5 | `check_service_status` | Kiểm tra trạng thái hoạt động của các dịch vụ hệ thống (`ssh`, `ufw`, `docker`, `cron`, `rsyslog`, `nginx`...). |
-| 6 | `analyze_system_logs` | Đọc `/var/log/auth.log`, `/var/log/syslog` hoặc `journalctl` để phát hiện đăng nhập SSH thất bại và sự kiện `sudo`. |
-| 7 | `monitor_network_connections` | Liệt kê các cổng đang mở (`LISTEN`), kết nối `ESTABLISHED`, lưu lượng mạng và cảnh báo cổng nhạy cảm mở ra ngoài. |
-| 8 | `detect_anomalous_files` | Quét thư mục hệ thống (mặc định `/tmp`) tìm file ẩn (`.hidden`), quyền `777` (`world-writable`), bit `SUID/SGID` và script thực thi. |
-| 9 | `propose_firewall_rules` | Đối chiếu các cổng đang mở thực tế trên máy và IP đăng nhập thất bại từ log để sinh quy tắc `ufw` & `iptables`. |
-| 10 | `execute_sandboxed_command` | Thực thi câu lệnh Linux bên trong container cô lập Zero-Trust Sandbox của Thành viên 1. |
-| 11 | `run_full_security_audit` | Thực thi toàn bộ quy trình kiểm toán hệ thống và xuất báo cáo tổng hợp. |
+| 4 | `get_system_uptime_and_info` | Lấy thông tin OS/Distro, phiên bản Kernel, Uptime và tình trạng gói cập nhật bảo mật (`apt`). |
+| 5 | `check_top_processes` | Liệt kê các tiến trình tiêu thụ nhiều CPU/RAM nhất và rà soát tiến trình khả nghi. |
+| 6 | `check_service_status` | Kiểm tra trạng thái hoạt động của các dịch vụ hệ thống (`ssh`, `ufw`, `docker`, `cron`, `rsyslog`, `nginx`...). |
+| 7 | `check_user_accounts` | Kiểm toán phiên đăng nhập hiện tại, tài khoản có Shell, phát hiện tài khoản `UID=0` ngoài `root` và nhóm `sudo/wheel/docker`. |
+| 8 | `check_cron_jobs` | Rà soát `crontab`, `/etc/cron.d`, `/etc/cron.daily` để phát hiện tác vụ định kỳ đáng ngờ (Persistence/Backdoor). |
+| 9 | `audit_ssh_configuration` | Kiểm toán `/etc/ssh/sshd_config` (`PermitRootLogin`, `PasswordAuthentication`, `PermitEmptyPasswords`, `X11Forwarding`). |
+| 10 | `analyze_system_logs` | Đọc `/var/log/auth.log`, `/var/log/syslog` hoặc `journalctl` để phát hiện đăng nhập SSH thất bại và sự kiện `sudo`. |
+| 11 | `monitor_network_connections` | Liệt kê các cổng đang mở (`LISTEN`), kết nối `ESTABLISHED`, lưu lượng mạng và cảnh báo cổng nhạy cảm mở ra ngoài. |
+| 12 | `detect_anomalous_files` | Quét thư mục hệ thống (mặc định `/tmp`) tìm file ẩn (`.hidden`), quyền `777` (`world-writable`), bit `SUID/SGID` và script thực thi. |
+| 13 | `propose_firewall_rules` | Đối chiếu các cổng đang mở thực tế trên máy và IP đăng nhập thất bại từ log để sinh quy tắc `ufw` & `iptables`. |
+| 14 | `execute_sandboxed_command` | Thực thi câu lệnh Linux bên trong container cô lập Zero-Trust Sandbox của Thành viên 1. |
+| 15 | `run_full_security_audit` | Thực thi toàn bộ quy trình kiểm toán hệ thống và xuất báo cáo tổng hợp. |
 
 ---
 

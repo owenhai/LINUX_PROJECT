@@ -3,15 +3,11 @@ __pycache__/
 *.pyo
 .env
 *.log
+*.jsonl
 venv/
 .venv/
 
 # Block secrets
-.ssh/
-id_ed25519*
-id_rsa*
-*.pem
-
 .ssh/
 id_ed25519*
 id_rsa*
